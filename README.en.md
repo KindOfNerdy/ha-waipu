@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/KindOfNerdy/ha-waipu/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/KindOfNerdy/ha-waipu?label=Release"></a>
+  <a href="https://github.com/KindOfNerdy/ha-waipu"><img alt="GitHub stars" src="https://img.shields.io/github/stars/KindOfNerdy/ha-waipu?style=social"></a>
   <img alt="Home Assistant 2025.8+" src="https://img.shields.io/badge/Home%20Assistant-2025.8%2B-41BDF5?logo=homeassistant&logoColor=white">
   <a href="https://github.com/KindOfNerdy/ha-waipu/actions/workflows/validate.yml"><img alt="Validate" src="https://github.com/KindOfNerdy/ha-waipu/actions/workflows/validate.yml/badge.svg"></a>
 </p>
@@ -501,3 +502,7 @@ Originally based on [GB-1972/ha-waipu](https://github.com/GB-1972/ha-waipu).
 The waipu.tv logo is a trademark of Exaring AG and is used for
 identification only. The media browser icons are from
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0).
+
+## Support
+
+If this saves you time, a ⭐ on GitHub helps others find the integration. And if you like, you can [buy me a coffee on Ko-fi](https://ko-fi.com/kindofnerdy) ☕
