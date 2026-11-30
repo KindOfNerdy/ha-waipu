@@ -119,6 +119,8 @@ const TEXT = {
     skipped: "Skipped next time",
     add_schedule: "Add schedule",
     time: "Time",
+    hour: "Hour",
+    minute: "Minute",
     save: "Save",
     cancel: "Cancel",
     reminder_on: "Reminder on",
@@ -232,6 +234,8 @@ const TEXT = {
     skipped: "Nächstes Mal ausgelassen",
     add_schedule: "Zeitplan anlegen",
     time: "Uhrzeit",
+    hour: "Stunde",
+    minute: "Minute",
     save: "Speichern",
     cancel: "Abbrechen",
     reminder_on: "Erinnerung an",
@@ -433,7 +437,7 @@ const BASE_CSS = `
 // The picker: a field with the channel's logo in front and a chevron behind,
 // so it reads as something to open.
 const PICK_CSS = `
-  .pick { position: relative; display: flex; align-items: center; min-width: 0; height: 44px;
+  .pick { position: relative; box-sizing: border-box; display: flex; align-items: center; min-width: 0; height: 44px;
     border: 1px solid var(--divider-color); border-radius: 22px; background: var(--secondary-background-color);
     transition: border-color .15s; }
   .pick:hover { border-color: var(--primary-color); }
@@ -1358,7 +1362,7 @@ class WaipuRecordingsCard extends WaipuBase {
       .tab.on { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
       .tab .n { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .8; }
       .list { display: flex; flex-direction: column; padding: 6px 8px 8px; }
-      .item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 12px; }
+      .item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
       .item + .item { border-top: 1px solid var(--divider-color); }
       .main-tap { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: center;
         padding: 8px; text-align: left; justify-content: stretch; border-radius: 12px; }
@@ -1448,6 +1452,8 @@ class WaipuGuideCard extends WaipuBase {
   }
 
   connectedCallback() {
+    // Back on screen: build afresh and open on "now" again.
+    this._fresh = true;
     this._timer = setInterval(() => this._load(), GUIDE_REFRESH_MS);
     if (this._hass) this._load();
   }
@@ -1487,6 +1493,9 @@ class WaipuGuideCard extends WaipuBase {
       const key = `${data.sid}/${data.pid}`;
       this._selected = this._selected === key ? null : key;
       this._reveal = Boolean(this._selected);
+      // Details closing further up must not pull the tapped channel away.
+      const row = this._row(data.sid);
+      this._anchor = row ? { sid: data.sid, top: row.getBoundingClientRect().top } : null;
       this._render(true);
       return;
     }
@@ -1516,6 +1525,24 @@ class WaipuGuideCard extends WaipuBase {
       const r = reminderFor(remindersOf(this._hass, ids.reminders), sid, p || {});
       if (r) this._call(act, DOMAIN, "remove_reminder", { reminder_id: r.id });
     }
+  }
+
+  // Open on "now" once the card has a width.
+  _place() {
+    this._placing = false;
+    const sc = this.shadowRoot.querySelector(".scroller");
+    if (this._scrolled || !sc || !this.isConnected) return;
+    if (sc.clientWidth) {
+      sc.scrollLeft = Math.max(0, this._nowX - 60);
+      this._scrolled = true;
+    } else {
+      this._placing = true;
+      requestAnimationFrame(() => this._place());
+    }
+  }
+
+  _row(sid) {
+    return [...this.shadowRoot.querySelectorAll(".grow")].find((r) => r.dataset.sid === sid);
   }
 
   _draw() {
@@ -1565,47 +1592,44 @@ class WaipuGuideCard extends WaipuBase {
       const logo = s.logo ? `<img src="${esc(s.logo)}" alt="${esc(s.name)}">` : `<span>${esc(s.name)}</span>`;
       // The details open right under their channel and push the rest down.
       const open = this._selected?.startsWith(`${s.id}/`) ? `<div class="dslot">${this._detail(g)}</div>` : "";
-      return `<div class="grow ${tuned === s.id ? "tuned" : ""}"><div class="ch" title="${esc(s.name)}">${logo}</div>
+      return `<div class="grow ${tuned === s.id ? "tuned" : ""}" data-sid="${esc(s.id)}"><div class="ch" title="${esc(s.name)}">${logo}</div>
         <div class="lane" style="width:${width}px">${blocks.join("")}</div></div>${open}`;
     });
 
-    this.shadowRoot.innerHTML = `
-      <style>${BASE_CSS}${this._css()}</style>
-      <ha-card>${head}
-        <div class="scroller">
-          <div class="grid" style="width:${width + 72}px">
-            <div class="timeline"><div class="corner"></div><div class="scale" style="width:${width}px">${marks.join("")}<i class="nowdot" style="left:${nowX}px"></i></div></div>
-            ${rows.join("")}
-            <div class="nowline" style="left:${72 + nowX}px" aria-label="${esc(this._t("now_line"))}"></div>
-          </div>
-        </div>
-        ${this._messageHtml()}
-      </ha-card>`;
-    // Open on "now" once the card has a width; afterwards keep where the
-    // user scrolled.
-    const sc = this.shadowRoot.querySelector(".scroller");
-    const place = () => {
-      if (this._scrolled) {
-        sc.scrollLeft = this._scrollLeft || 0;
-        sc.scrollTop = this._scrollTop || 0;
-      } else if (sc.clientWidth) {
-        sc.scrollLeft = Math.max(0, nowX - 60);
-        this._scrolled = true;
-      } else {
-        requestAnimationFrame(place);
-      }
-    };
-    place();
-    sc.addEventListener("scroll", () => {
-      if (!this._scrolled) return;
-      this._scrollLeft = sc.scrollLeft;
-      this._scrollTop = sc.scrollTop;
-    });
-    // The open details stay as wide as the visible part, not the timeline.
-    const grid = sc.querySelector(".grid");
-    this._resize?.disconnect();
-    this._resize = new ResizeObserver(() => grid.style.setProperty("--view-w", `${sc.clientWidth}px`));
-    this._resize.observe(sc);
+    // The scrolling frame stays; only what's inside is redrawn. So the guide
+    // keeps its place on every tap and update.
+    let sc = this.shadowRoot.querySelector(".scroller");
+    if (!sc || this._fresh) {
+      this._fresh = false;
+      this.shadowRoot.innerHTML = `
+        <style>${BASE_CSS}${this._css()}</style>
+        <ha-card><div class="headslot"></div>
+          <div class="scroller"><div class="grid"></div></div>
+          <div class="msgslot"></div>
+        </ha-card>`;
+      sc = this.shadowRoot.querySelector(".scroller");
+      this._scrolled = false;
+      // The open details stay as wide as the visible part, not the timeline.
+      const view = sc.firstElementChild;
+      this._resize?.disconnect();
+      this._resize = new ResizeObserver(() => view.style.setProperty("--view-w", `${sc.clientWidth}px`));
+      this._resize.observe(sc);
+    }
+    const grid = sc.firstElementChild;
+    this.shadowRoot.querySelector(".headslot").innerHTML = head;
+    this.shadowRoot.querySelector(".msgslot").innerHTML = this._messageHtml();
+    grid.style.width = `${width + 72}px`;
+    grid.innerHTML = `
+      <div class="timeline"><div class="corner"></div><div class="scale" style="width:${width}px">${marks.join("")}<i class="nowdot" style="left:${nowX}px"></i></div></div>
+      ${rows.join("")}
+      <div class="nowline" style="left:${72 + nowX}px" aria-label="${esc(this._t("now_line"))}"></div>`;
+    this._nowX = nowX;
+    if (!this._placing) this._place();
+    if (this._anchor) {
+      const row = this._row(this._anchor.sid);
+      if (row) sc.scrollTop += row.getBoundingClientRect().top - this._anchor.top;
+      this._anchor = null;
+    }
     // Freshly opened details: make sure they're in view.
     if (this._reveal) {
       this._reveal = false;
@@ -1733,7 +1757,13 @@ class WaipuRemindersCard extends WaipuBase {
     this.shadowRoot.addEventListener("input", (e) => {
       const el = e.target.closest("[data-field]");
       if (!el || !this._form) return;
-      this._form[el.dataset.field] = el.type === "checkbox" ? el.checked : el.value;
+      const field = el.dataset.field;
+      if (field === "hour" || field === "minute") {
+        const [h, m] = this._form.time.split(":");
+        this._form.time = field === "hour" ? `${el.value}:${m}` : `${h}:${el.value}`;
+        return;
+      }
+      this._form[field] = el.type === "checkbox" ? el.checked : el.value;
     });
   }
 
@@ -1899,7 +1929,7 @@ class WaipuRemindersCard extends WaipuBase {
         <button class="main-tap" data-act="toggle_open" data-id="${esc(id)}" aria-expanded="${open}">
           <span class="clock"><span class="tm">${esc(time)}</span><span class="wd">${esc(when)}</span></span>
           <span class="info">
-            <span class="line"><ha-icon icon="${r.switch ? "mdi:television-play" : "mdi:bell-outline"}"></ha-icon>${esc(line)}</span>
+            <span class="line"><ha-icon icon="${r.switch ? "mdi:television-play" : "mdi:bell-outline"}"></ha-icon><span class="txt">${esc(line)}</span></span>
             ${title ? `<span class="title">${esc(title)}</span>` : ""}
             <span class="meta">${meta.map((m) => `<span>${esc(m)}</span>`).join("")}</span>
           </span>
@@ -1918,16 +1948,29 @@ class WaipuRemindersCard extends WaipuBase {
       (d) => `<button class="day ${f.days.includes(d) ? "sel" : ""}" data-act="day" data-day="${d}" aria-pressed="${f.days.includes(d)}">${esc(this._dayName(d))}</button>`
     ).join("");
     const valid = f.station_id && f.time && f.days.length;
+    // Own drop-downs instead of the browser's time field: always 24 hours, whatever the device is set to.
+    const [hour, minute] = f.time.split(":");
+    const two = (count, picked) => Array.from({ length: count }, (_, i) => String(i).padStart(2, "0"))
+      .map((v) => `<option ${v === picked ? "selected" : ""}>${v}</option>`).join("");
     return `
       <div class="form">
         <div class="row2">
-          <label class="field"><span>${esc(this._t("time"))}</span><input type="time" data-field="time" value="${esc(f.time)}"></label>
-          <label class="pick nologo">
-            <select data-field="station_id" aria-label="${esc(this._t("channel"))}">
-              ${channels.map((c) => `<option value="${esc(c.id)}" ${c.id === f.station_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
-            </select>
-            <ha-icon class="chev" icon="mdi:unfold-more-horizontal"></ha-icon>
-          </label>
+          <div class="field"><span>${esc(this._t("time"))}</span>
+            <div class="pick nologo time">
+              <select data-field="hour" aria-label="${esc(this._t("hour"))}">${two(24, hour)}</select>
+              <span class="colon">:</span>
+              <select data-field="minute" aria-label="${esc(this._t("minute"))}">${two(60, minute)}</select>
+              <ha-icon class="chev" icon="mdi:unfold-more-horizontal"></ha-icon>
+            </div>
+          </div>
+          <div class="field"><span>${esc(this._t("channel"))}</span>
+            <label class="pick nologo">
+              <select data-field="station_id" aria-label="${esc(this._t("channel"))}">
+                ${channels.map((c) => `<option value="${esc(c.id)}" ${c.id === f.station_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+              </select>
+              <ha-icon class="chev" icon="mdi:unfold-more-horizontal"></ha-icon>
+            </label>
+          </div>
         </div>
         <div class="days">${days}</div>
         <label class="check"><input type="checkbox" data-field="switch" ${f.switch ? "checked" : ""}><span>${esc(this._t("switch_at_start"))}</span></label>
@@ -1943,7 +1986,7 @@ class WaipuRemindersCard extends WaipuBase {
     return `
       .head { padding: 14px 16px 6px; font-size: 16px; font-weight: 600; color: var(--primary-text-color); }
       .list { display: flex; flex-direction: column; padding: 4px 8px; }
-      .item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 12px; }
+      .item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
       .item + .item { border-top: 1px solid var(--divider-color); }
       .main-tap { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: center;
         padding: 10px 6px 10px 8px; text-align: left; justify-content: stretch; border-radius: 12px; }
@@ -1953,9 +1996,12 @@ class WaipuRemindersCard extends WaipuBase {
       .wd { font-size: 12px; color: var(--secondary-text-color); }
       .off .tm { color: var(--secondary-text-color); font-weight: 500; }
       .info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-      .line { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 600; color: var(--primary-text-color);
-        --mdc-icon-size: 18px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .line ha-icon { flex: none; color: var(--accent-color); }
+      .line { display: flex; align-items: flex-start; gap: 6px; font-size: 15px; font-weight: 600; color: var(--primary-text-color);
+        --mdc-icon-size: 18px; min-width: 0; }
+      /* Long channel names take a second line instead of being cut off. */
+      .line .txt { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+        line-height: 1.25; overflow-wrap: anywhere; }
+      .line ha-icon { flex: none; margin-top: 1px; color: var(--accent-color); }
       .off .line ha-icon { color: var(--secondary-text-color); }
       .off .line { color: var(--secondary-text-color); font-weight: 500; }
       .title { font-size: 13px; color: var(--primary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1976,18 +2022,20 @@ class WaipuRemindersCard extends WaipuBase {
       .form { margin: 4px 12px 12px; padding: 12px; border-radius: 12px; background: var(--secondary-background-color);
         display: flex; flex-direction: column; gap: 12px; }
       .row2 { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: end; }
-      .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--secondary-text-color); }
-      .field input { all: unset; box-sizing: border-box; height: 44px; padding: 0 12px; border-radius: 22px; cursor: text;
-        border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color);
-        font-size: 15px; font-variant-numeric: tabular-nums; }
-      .field input:focus { border-color: var(--primary-color); }
+      .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: var(--secondary-text-color); }
+      .field > span { padding-left: 4px; }
+      .pick.time select { width: auto; padding: 0 4px; text-align: center; font-variant-numeric: tabular-nums; }
+      .pick.time select:first-child { padding-left: 16px; }
+      .pick.time select:last-of-type { padding-right: 38px; }
+      .pick.time .colon { font-size: 15px; font-weight: 500; color: var(--primary-text-color); }
       .form .pick { background: var(--card-background-color); }
-      .days { display: flex; flex-wrap: wrap; gap: 6px; }
-      .day { height: 34px; min-width: 44px; padding: 0 10px; border-radius: 17px; font-size: 13px; font-weight: 500;
+      /* All seven days in one row, however narrow the card is. */
+      .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; max-width: 420px; }
+      .day { height: 34px; min-width: 0; padding: 0; border-radius: 17px; font-size: 13px; font-weight: 500;
         color: var(--secondary-text-color); border: 1px solid var(--divider-color); background: var(--card-background-color); }
       .day.sel { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
       .check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--primary-text-color); cursor: pointer; }
-      .check input { width: 18px; height: 18px; accent-color: var(--primary-color); cursor: pointer; }
+      .check input { width: 18px; height: 18px; margin: 0 0 0 4px; accent-color: var(--primary-color); cursor: pointer; }
       .actions { display: flex; justify-content: flex-end; gap: 8px; }
       @container (max-width: 380px) { .extra { padding-left: 12px; } }
     `;
