@@ -46,6 +46,8 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 RECENT_STATIONS_KEPT = 10
+# How long a program without detail waits before it is asked for again.
+DETAIL_RETRY = timedelta(hours=1)
 
 # (options key, human-readable label for the Repairs issue) — checked on
 # every successful poll, see WaipuCoordinator._check_configured_entities.
@@ -128,6 +130,7 @@ class WaipuCoordinator(DataUpdateCoordinator[WaipuData]):
         # minutes to weeks, for a scheduled recording) isn't re-fetched
         # every cycle.
         self._program_detail_cache: dict[str, ProgramDetail] = {}
+        self._program_detail_misses: dict[str, datetime] = {}
 
     # --- What's playing -----------------------------------------------------
     @property
@@ -187,15 +190,26 @@ class WaipuCoordinator(DataUpdateCoordinator[WaipuData]):
             if r.program_id:
                 wanted.add(r.program_id)
 
-        missing = [pid for pid in wanted if pid not in self._program_detail_cache]
+        # Old episodes often have no detail any more: ask again only hourly.
+        missing = [
+            pid
+            for pid in wanted
+            if pid not in self._program_detail_cache
+            and now - self._program_detail_misses.get(pid, datetime.min.replace(tzinfo=timezone.utc))
+            > DETAIL_RETRY
+        ]
         if missing:
             fetched = await self.client.get_program_details(missing)
             self._program_detail_cache.update(fetched)
+            self._program_detail_misses.update({pid: now for pid in missing if pid not in fetched})
 
         # Drop entries that fell out of the now/next window instead of
         # growing the cache forever.
         self._program_detail_cache = {
             pid: d for pid, d in self._program_detail_cache.items() if pid in wanted
+        }
+        self._program_detail_misses = {
+            pid: t for pid, t in self._program_detail_misses.items() if pid in wanted
         }
 
     async def _async_update_data(self) -> WaipuData:

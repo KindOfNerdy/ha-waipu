@@ -70,6 +70,8 @@ const TEXT = {
     confirm_cancel: "Really cancel?",
     play_tv: "Play on TV",
     watched: "Watched",
+    episodes: "{n} episodes",
+    new_count: "{n} new",
     // guide card
     guide_title: "TV guide",
     loading: "Loading the guide …",
@@ -188,6 +190,8 @@ const TEXT = {
     confirm_cancel: "Wirklich abbrechen?",
     play_tv: "Am TV abspielen",
     watched: "Gesehen",
+    episodes: "{n} Folgen",
+    new_count: "{n} neu",
     guide_title: "Programm",
     loading: "Programm wird geladen …",
     planned: "Geplant",
@@ -1220,10 +1224,38 @@ class WaipuChannelsCard extends WaipuBase {
 // --- recordings ---------------------------------------------------------------
 const TABS = ["new", "available", "planned"];
 
+// Which series a recording belongs to: its series id like the media browser's
+// folders, else waipu's recording group; null for a one-off.
+function seriesKey(r) {
+  if (r.series_id) return `s:${r.series_id}`;
+  return r.recording_group == null ? null : `g:${r.recording_group}`;
+}
+
+// Newest first in, newest first out: the episodes of one series become one list
+// where its newest episode was; a lone episode stays a plain entry.
+function groupEpisodes(list) {
+  const groups = new Map();
+  for (const r of list) {
+    const key = seriesKey(r);
+    if (key === null) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  const out = [];
+  for (const r of list) {
+    const key = seriesKey(r);
+    const eps = key === null ? null : groups.get(key);
+    if (!eps || eps.length < 2) out.push(r);
+    else if (eps[0] === r) out.push(eps);
+  }
+  return out;
+}
+
 class WaipuRecordingsCard extends WaipuBase {
   constructor() {
     super();
     this._tab = null;
+    this._group = null; // the series opened under "available"
   }
 
   static getConfigForm() {
@@ -1260,7 +1292,7 @@ class WaipuRecordingsCard extends WaipuBase {
     const ids = findEntities(this._hass, this._config);
     const r = ids.recordings ? this._hass.states[ids.recordings] : null;
     const p = this._hass.states[ids.player];
-    return [r?.last_updated, p?.attributes?.channels?.length, this._tab, this._config];
+    return [r?.last_updated, p?.attributes?.channels?.length, this._tab, this._group, this._config];
   }
 
   _lists() {
@@ -1279,6 +1311,11 @@ class WaipuRecordingsCard extends WaipuBase {
     const id = data.id;
     if (act === "tab") {
       this._tab = data.tab;
+      this._render(true);
+      return;
+    }
+    if (act === "group") {
+      this._group = this._group === id ? null : id;
       this._render(true);
       return;
     }
@@ -1308,11 +1345,42 @@ class WaipuRecordingsCard extends WaipuBase {
       (t) => `<button class="tab ${t === tab ? "on" : ""}" data-act="tab" data-tab="${t}" role="tab"
         aria-selected="${t === tab}">${esc(this._t(`tab_${t}`))}<span class="n">${lists[t].length}</span></button>`
     ).join("");
-    const items = lists[tab].slice(0, this._config.max).map((r) => this._item(r, logos[r.station_id]));
+    // Like the app: under "available" a series is one row that opens to its episodes.
+    const rows = tab === "available" ? groupEpisodes(lists.available) : lists[tab];
+    const items = rows.slice(0, this._config.max).map((r) =>
+      Array.isArray(r) ? this._groupHtml(r, logos) : this._item(r, logos[r.station_id])
+    );
     const body = items.length ? `<div class="list">${items.join("")}</div>` : `<div class="empty">${esc(this._t(`empty_${tab}`))}</div>`;
     this.shadowRoot.innerHTML = `
       <style>${BASE_CSS}${this._css()}</style>
       <ha-card>${head}<div class="tabs" role="tablist">${tabs}</div>${body}${this._messageHtml()}</ha-card>`;
+  }
+
+  // A series: newest episode's picture, title and date, the episode count, and its episodes when open.
+  _groupHtml(episodes, logos) {
+    const hass = this._hass;
+    const r = episodes[0];
+    const id = seriesKey(r);
+    const open = this._group === id;
+    const fresh = episodes.filter((e) => e.is_new).length;
+    const channel = logos[r.station_id];
+    const thumb = r.image ? `<img src="${esc(r.image)}" alt="">` : `<ha-icon icon="mdi:movie-open-outline"></ha-icon>`;
+    const badges = [`<span class="badge">${esc(this._t("episodes").replace("{n}", episodes.length))}</span>`];
+    if (episodes.some((e) => e.status === "RECORDING")) badges.push(`<span class="badge rec"><i class="dot"></i>${esc(this._t("running"))}</span>`);
+    else if (fresh) badges.push(`<span class="badge new">${esc(this._t("new_count").replace("{n}", fresh))}</span>`);
+    return `
+      <div class="item group ${open ? "open" : ""}">
+        <button class="main-tap" data-act="group" data-id="${esc(id)}" aria-expanded="${open}">
+          <div class="thumb">${thumb}<span class="stack"><ha-icon icon="mdi:folder-play-outline"></ha-icon></span></div>
+          <div class="info">
+            <div class="title">${esc(r.title)}</div>
+            <div class="meta">${badges.join("")}<span>${esc(dayTimeOf(hass, r.date))}</span>${channel ? `<span>${esc(channel.name)}</span>` : ""}</div>
+          </div>
+        </button>
+        <div class="acts"><button class="ctl chev" data-act="group" data-id="${esc(id)}" aria-expanded="${open}"
+          aria-label="${esc(r.title)}"><ha-icon icon="${open ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon></button></div>
+      </div>
+      ${open ? `<div class="episodes">${episodes.map((e) => this._item(e, logos[e.station_id])).join("")}</div>` : ""}`;
   }
 
   _item(r, channel) {
@@ -1363,7 +1431,12 @@ class WaipuRecordingsCard extends WaipuBase {
       .tab .n { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .8; }
       .list { display: flex; flex-direction: column; padding: 6px 8px 8px; }
       .item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-      .item + .item { border-top: 1px solid var(--divider-color); }
+      .list > * + *, .episodes > * + * { border-top: 1px solid var(--divider-color); }
+      .episodes { margin-left: 16px; padding-left: 4px; border-left: 2px solid var(--divider-color); }
+      .stack { position: absolute; right: 4px; bottom: 4px; width: 26px; height: 26px; border-radius: 50%; display: flex;
+        align-items: center; justify-content: center; color: var(--primary-color); --mdc-icon-size: 16px;
+        background: color-mix(in srgb, var(--card-background-color) 80%, transparent); }
+      .ctl.chev:hover { color: var(--primary-color); }
       .main-tap { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: center;
         padding: 8px; text-align: left; justify-content: stretch; border-radius: 12px; }
       button.main-tap:hover { background: var(--secondary-background-color); }

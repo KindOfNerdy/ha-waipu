@@ -206,6 +206,7 @@ def _recording_list(recordings: list[Recording]) -> list[dict[str, Any]]:
             "station_id": r.station_id,
             "recording_id": r.id,  # for waipu.delete_recording
             "series_id": r.series_id,  # for waipu.delete_serial_recording
+            "recording_group": r.recording_group,  # episodes of one series share it
         }
         for r in ordered
     ]
@@ -215,6 +216,8 @@ class WaipuNewRecordingsSensor(WaipuEntity, SensorEntity):
     """Count of unwatched recordings — grouped with the recordings calendar."""
 
     _attr_icon = "mdi:movie-plus"
+    # One entry per episode: too big for the history, and nobody needs it there.
+    _unrecorded_attributes = frozenset({"recordings"})
     _attr_translation_key = "new_recordings"
 
     def __init__(self, coordinator: WaipuCoordinator) -> None:
@@ -243,6 +246,8 @@ class WaipuAllRecordingsSensor(WaipuEntity, SensorEntity):
     """Total recording count — grouped with the recordings calendar."""
 
     _attr_icon = "mdi:movie-roll"
+    # One entry per episode: too big for the history, and nobody needs it there.
+    _unrecorded_attributes = frozenset({"recordings"})
     _attr_translation_key = "all_recordings"
 
     def __init__(self, coordinator: WaipuCoordinator) -> None:

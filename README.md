@@ -435,7 +435,9 @@ channels: [ard, zdf]   # optional: nur diese Sender
 
 Deine Cloud-Aufnahmen mit Bild und Fortschritt, in den Reitern *Neu*,
 *Verfügbar* und *Geplant*. Antippen spielt am Fernseher ab; Löschen bzw.
-Abbrechen fragt einmal nach, laufende Aufnahmen lassen sich stoppen.
+Abbrechen fragt einmal nach, laufende Aufnahmen lassen sich stoppen. Unter
+*Verfügbar* steht eine Serie wie in der App als eine Zeile mit der Zahl der
+Folgen; Antippen klappt die Folgen auf.
 
 ```yaml
 type: custom:waipu-recordings-card

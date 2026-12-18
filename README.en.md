@@ -427,7 +427,8 @@ channels: [ard, zdf]   # optional: only these channels
 
 Your cloud recordings with picture and progress, in the tabs *New*,
 *Available* and *Planned*. Tap to play on the TV; deleting or cancelling asks
-once, running recordings can be stopped.
+once, running recordings can be stopped. Under *Available* a series is one row
+with its episode count, as in the app; tap it to show the episodes.
 
 ```yaml
 type: custom:waipu-recordings-card

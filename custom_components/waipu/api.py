@@ -23,7 +23,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable
 
@@ -46,6 +46,8 @@ SERIALS_DELETE_URL = "https://recording-scheduler.waipu.tv/api/delete-requests"
 CLIENT_BASIC_AUTH = "Basic YW5kcm9pZENsaWVudDpzdXBlclNlY3JldA=="
 
 ACCEPT_RECORDINGS = "application/vnd.waipu.recordings-v4+json"
+# A series' episodes change rarely; their overview entry tells when.
+EPISODES_CACHE_TTL_SEC = 30 * 60
 ACCEPT_RECORDING_SUMMARY = "application/vnd.waipu.recording-summary-v2+json"
 ACCEPT_RECORDING = "application/vnd.waipu.recording-v4+json"  # single-recording variant, e.g. stop
 CONTENT_CREATE_RECORDING = "application/vnd.waipu.recording-create-v4+json"
@@ -563,6 +565,8 @@ class WaipuClient:
         # passed in per-call to get_grid_slot/get_programs_in_window
         # (EPG_CACHE_TTL_MIN, set by the coordinator), not fixed here.
         self._grid_slot_cache: dict[tuple[str, datetime], tuple[datetime, list[Program]]] = {}
+        # recordingGroup -> (overview signature, fetched_at monotonic, episodes)
+        self._episode_cache: dict[int, tuple[tuple[Any, ...], float, list[Recording]]] = {}
 
     # --- Properties ----------------------------------------------------------
     @property
@@ -885,13 +889,71 @@ class WaipuClient:
 
     # --- Recordings ----------------------------------------------------------
     async def get_recordings(self) -> list[Recording]:
+        """Every recording, one entry per episode.
+
+        waipu's list is the grouped overview the app shows: a series comes
+        as one entry (its newest episode plus totalEpisodeCount). Like the
+        app opening such a group, fetch its episodes via `recordingGroup`.
+        A group's episodes are fetched again only when its overview entry
+        changed or after EPISODES_CACHE_TTL_SEC. If that fails, the group
+        keeps the episodes fetched last time (or just its overview entry)."""
         try:
-            data = await self._request_json(
-                "GET", RECORDINGS_URL, auth=True, accept=ACCEPT_RECORDINGS
-            )
+            overview = await self._recording_list()
         except WaipuPermissionError:
             return []
-        return [_recording_from_dict(r) for r in (data or []) if r.get("id")]
+        now = time.monotonic()
+        groups = {
+            r.recording_group: (r.id, r.total_episode_count, r.new_episode_count)
+            for r in overview
+            if r.recording_group is not None and (r.total_episode_count or 0) > 1
+        }
+        # Forget series that are gone, so the cache can't grow.
+        for group in set(self._episode_cache) - set(groups):
+            del self._episode_cache[group]
+        stale = [
+            group
+            for group, sig in groups.items()
+            if (hit := self._episode_cache.get(group)) is None
+            or hit[0] != sig
+            or now - hit[1] > EPISODES_CACHE_TTL_SEC
+        ]
+        semaphore = asyncio.Semaphore(4)
+
+        async def fetch(group: int) -> list[Recording]:
+            async with semaphore:
+                return await self._recording_list(recording_group=group)
+
+        results = await asyncio.gather(*(fetch(g) for g in stale), return_exceptions=True)
+        for group, result in zip(stale, results):
+            if isinstance(result, BaseException):
+                if not isinstance(result, (WaipuError, TimeoutError)):
+                    raise result
+                # Keep what we had; the newest episode comes from the overview.
+                _LOGGER.debug("Episodes of recording group %s unavailable: %s", group, result)
+            elif result:
+                episodes = [
+                    r if r.recording_group is not None else replace(r, recording_group=group)
+                    for r in result
+                ]
+                self._episode_cache[group] = (groups[group], now, episodes)
+        out: list[Recording] = []
+        seen: set[str] = set()
+        for rec in overview:
+            hit = self._episode_cache.get(rec.recording_group) if rec.recording_group in groups else None
+            for r in [rec, *hit[2]] if hit else [rec]:
+                if r.id not in seen:
+                    seen.add(r.id)
+                    out.append(r)
+        return out
+
+    async def _recording_list(self, recording_group: int | None = None) -> list[Recording]:
+        url = RECORDINGS_URL if recording_group is None else f"{RECORDINGS_URL}?recordingGroup={recording_group}"
+        data = await self._request_json("GET", url, auth=True, accept=ACCEPT_RECORDINGS)
+        if data is None:
+            return []
+        if not isinstance(data, list):
+            raise WaipuApiError(f"GET {url} returned no list: {str(data)[:200]!r}")
+        return [_recording_from_dict(r) for r in data if isinstance(r, dict) and r.get("id")]
 
     async def get_recording_summary(self) -> RecordingSummary:
         """How much recording time is left and how much is used."""
