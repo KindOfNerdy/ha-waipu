@@ -94,3 +94,46 @@ async def test_new_recordings_ignores_scheduled_and_failed(hass):
     cal_state = hass.states.get(cal_id)
     assert cal_state.attributes["recording_id"] == "scheduled"
     assert cal_state.attributes["is_new"] is False
+
+
+async def test_recording_list_carries_episode_info_and_short_description(hass):
+    """Episodes of a series are told apart by season/episode and a short
+    program text — also the ones without an episode title (a finale)."""
+    from dataclasses import replace
+
+    from custom_components.waipu.api import ProgramDetail
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user@example.com",
+        data={CONF_USERNAME: "user@example.com", CONF_PASSWORD: "hunter2", CONF_DEVICE_ID: "d1"},
+    )
+    entry.add_to_hass(hass)
+    long_text = "Finale! " + "Wer kocht den besten Löffel? " * 10
+    recordings = [
+        replace(_rec("final", "FINISHED", False, hour=20), program_id="p-final"),
+        replace(_rec("semi", "FINISHED", False), program_id="p-semi", season="15", episode="8"),
+    ]
+    details = {
+        "p-final": ProgramDetail(id="p-final", description=long_text),
+        "p-semi": ProgramDetail(id="p-semi", description="Halbfinale."),
+    }
+    with (
+        patch.object(WaipuClient, "login", _fake_login_ok),
+        patch.object(WaipuClient, "get_stations", AsyncMock(return_value=[])),
+        patch.object(WaipuClient, "get_recordings", AsyncMock(return_value=recordings)),
+        patch.object(WaipuClient, "get_program_details", AsyncMock(return_value=details)),
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    all_id = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_all_recordings")
+    by_id = {r["recording_id"]: r for r in hass.states.get(all_id).attributes["recordings"]}
+    final = by_id["final"]
+    assert final["description"].startswith("Finale! Wer kocht")
+    assert final["description"].endswith("…")
+    assert len(final["description"]) <= 120
+    assert (final["season"], final["episode"]) == (None, None)
+    assert by_id["semi"]["description"] == "Halbfinale."
+    assert (by_id["semi"]["season"], by_id["semi"]["episode"]) == ("15", "8")

@@ -184,7 +184,21 @@ class WaipuNextSensor(_WaipuProgramSensor):
         return attrs
 
 
-def _recording_list(recordings: list[Recording]) -> list[dict[str, Any]]:
+# Enough to tell episodes apart ("Finale! Wer kocht …"); the calendar has it all.
+RECORDING_DESCRIPTION_MAX = 120
+
+
+def _short(text: str | None, limit: int) -> str | None:
+    """`text` cut at a word boundary to at most `limit` characters, with "…"."""
+    if not text or len(text) <= limit:
+        return text
+    cut = text[: limit - 1].rsplit(" ", 1)[0] or text[: limit - 1]
+    return cut.rstrip(" ,;:–-") + "…"
+
+
+def _recording_list(
+    recordings: list[Recording], coordinator: WaipuCoordinator
+) -> list[dict[str, Any]]:
     """Title, recording date, image and the ids needed to act on an entry, newest
     first — shared by both recording sensors below."""
     ordered = sorted(
@@ -196,6 +210,9 @@ def _recording_list(recordings: list[Recording]) -> list[dict[str, Any]]:
         {
             "title": r.title,
             "episode_title": r.episode_title,
+            "season": r.season,
+            "episode": r.episode,
+            "description": _short(coordinator.recording_description(r), RECORDING_DESCRIPTION_MAX),
             "date": r.recording_start_time.isoformat() if r.recording_start_time else None,
             "status": r.status,  # SCHEDULED | RECORDING | FINISHED | FAILED
             "is_new": recording_is_new(r),
@@ -239,7 +256,7 @@ class WaipuNewRecordingsSensor(WaipuEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"recordings": _recording_list(self._new_recordings())}
+        return {"recordings": _recording_list(self._new_recordings(), self.coordinator)}
 
 
 class WaipuAllRecordingsSensor(WaipuEntity, SensorEntity):
@@ -270,7 +287,7 @@ class WaipuAllRecordingsSensor(WaipuEntity, SensorEntity):
         by_status: dict[str, int] = {}
         for r in recordings:
             by_status[r.status] = by_status.get(r.status, 0) + 1
-        return {"by_status": by_status, "recordings": _recording_list(recordings)}
+        return {"by_status": by_status, "recordings": _recording_list(recordings, self.coordinator)}
 
 
 class WaipuRecordingSpaceSensor(WaipuEntity, SensorEntity):

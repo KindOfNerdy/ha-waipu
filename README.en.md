@@ -308,8 +308,9 @@ Devices & services → waipu.tv → Entities* if you want it.
 **waipu Aufnahmen** — DVR plans only
 
 - **calendar** with every scheduled, ongoing and finished recording
-- two **sensors** — count of new and of all recordings, each with a
-  `recordings` list (including `recording_id`, channel, `position_percentage` and image)
+- two **sensors** — count of new and of all recordings (every episode of a
+  series on its own), each with a `recordings` list (including `recording_id`,
+  channel, `position_percentage`, image, season/episode and the start of the description)
 - **Free recording space** — how many hours can still be recorded, as the
   app shows it; plus used hours and the number of recordings
 
@@ -428,7 +429,8 @@ channels: [ard, zdf]   # optional: only these channels
 Your cloud recordings with picture and progress, in the tabs *New*,
 *Available* and *Planned*. Tap to play on the TV; deleting or cancelling asks
 once, running recordings can be stopped. Under *Available* a series is one row
-with its episode count, as in the app; tap it to show the episodes.
+with its episode count, as in the app; tap it to show the episodes, each with
+its episode title, season/episode and a short description where waipu has them.
 
 ```yaml
 type: custom:waipu-recordings-card

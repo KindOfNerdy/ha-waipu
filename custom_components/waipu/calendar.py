@@ -114,10 +114,8 @@ def _to_event(rec: Recording, coordinator: WaipuCoordinator) -> CalendarEvent:
     desc_parts: list[str] = []
     if rec.episode_title:
         desc_parts.append(rec.episode_title)
-    if rec.program_id:
-        detail = coordinator.program_detail(rec.program_id)
-        if detail and detail.description:
-            desc_parts.append(detail.description)
+    if description := coordinator.recording_description(rec):
+        desc_parts.append(description)
     if rec.status:
         desc_parts.append(f"Status: {rec.status}")
     if rec.station_display:

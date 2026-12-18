@@ -71,6 +71,8 @@ const TEXT = {
     play_tv: "Play on TV",
     watched: "Watched",
     episodes: "{n} episodes",
+    season_episode: "S{s} E{e}",
+    episode_only: "E{e}",
     new_count: "{n} new",
     // guide card
     guide_title: "TV guide",
@@ -191,6 +193,8 @@ const TEXT = {
     play_tv: "Am TV abspielen",
     watched: "Gesehen",
     episodes: "{n} Folgen",
+    season_episode: "S{s} F{e}",
+    episode_only: "F{e}",
     new_count: "{n} neu",
     guide_title: "Programm",
     loading: "Programm wird geladen …",
@@ -1380,12 +1384,21 @@ class WaipuRecordingsCard extends WaipuBase {
         <div class="acts"><button class="ctl chev" data-act="group" data-id="${esc(id)}" aria-expanded="${open}"
           aria-label="${esc(r.title)}"><ha-icon icon="${open ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon></button></div>
       </div>
-      ${open ? `<div class="episodes">${episodes.map((e) => this._item(e, logos[e.station_id])).join("")}</div>` : ""}`;
+      ${open ? `<div class="episodes">${episodes.map((e) => this._item(e, logos[e.station_id], true)).join("")}</div>` : ""}`;
   }
 
-  _item(r, channel) {
+  // In an opened series the series title is already above: like the media browser,
+  // an episode shows its own title instead, if it has one.
+  _item(r, channel, inSeries = false) {
     const hass = this._hass;
     const id = r.recording_id;
+    const title = inSeries && r.episode_title ? r.episode_title : r.title;
+    const subtitle = title === r.episode_title ? "" : r.episode_title;
+    // In a series the program text tells episodes apart, also those without a title.
+    const desc = inSeries ? r.description : "";
+    const se = !inSeries || !r.episode ? ""
+      : r.season ? this._t("season_episode").replace("{s}", r.season).replace("{e}", r.episode)
+      : this._t("episode_only").replace("{e}", r.episode);
     const watchable = r.status === "FINISHED" || r.status === "RECORDING";
     const pct = r.fully_watched ? 100 : r.position_percentage || 0;
     const badges = [];
@@ -1407,14 +1420,15 @@ class WaipuRecordingsCard extends WaipuBase {
       <div class="thumb">${thumb}${watchable && pct ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ""}
         ${watchable ? `<span class="playmark"><ha-icon icon="mdi:play"></ha-icon></span>` : ""}</div>
       <div class="info">
-        <div class="title">${esc(r.title)}</div>
-        ${r.episode_title ? `<div class="ep">${esc(r.episode_title)}</div>` : ""}
-        <div class="meta">${badges.join("")}<span>${esc(dayTimeOf(hass, r.date))}</span>${channel ? `<span>${esc(channel.name)}</span>` : ""}</div>
+        <div class="title">${esc(title)}</div>
+        ${subtitle ? `<div class="ep">${esc(subtitle)}</div>` : ""}
+        ${desc ? `<div class="desc">${esc(desc)}</div>` : ""}
+        <div class="meta">${badges.join("")}<span>${esc(dayTimeOf(hass, r.date))}</span>${se ? `<span>${esc(se)}</span>` : ""}${channel ? `<span>${esc(channel.name)}</span>` : ""}</div>
       </div>`;
     return `
       <div class="item">
         ${watchable
-          ? `<button class="main-tap ${this._bz("play" + id)}" data-act="play" data-id="${esc(id)}" aria-label="${esc(this._t("play_tv"))}: ${esc(r.title)}">${main}</button>`
+          ? `<button class="main-tap ${this._bz("play" + id)}" data-act="play" data-id="${esc(id)}" aria-label="${esc(this._t("play_tv"))}: ${esc(title)}">${main}</button>`
           : `<div class="main-tap static">${main}</div>`}
         <div class="acts">${actions.join("")}</div>
       </div>`;
@@ -1453,6 +1467,8 @@ class WaipuRecordingsCard extends WaipuBase {
       .title { font-size: 15px; font-weight: 600; color: var(--primary-text-color); overflow: hidden;
         display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
       .ep { font-size: 13px; color: var(--secondary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .desc { font-size: 12px; line-height: 1.35; color: var(--secondary-text-color); overflow: hidden;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
       .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--secondary-text-color); }
       .badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--divider-color); }
       .badge.new { border-color: var(--accent-color); color: var(--accent-color); }

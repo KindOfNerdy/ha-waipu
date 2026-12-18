@@ -233,3 +233,19 @@ class TestEpisodeCache:
         self._run(client, [_rec("e2", group=7, total=2)], {7: [_rec("e2", group=7), _rec("e1", group=7)]})
         self._run(client, [_rec("x")], {})
         assert client._episode_cache == {}
+
+    def test_shrunk_series_that_fails_drops_deleted_episodes(self):
+        client = _client()
+        three = {7: [_rec("e3", group=7), _rec("e2", group=7), _rec("e1", group=7)]}
+        self._run(client, [_rec("e3", group=7, total=3)], three)
+        ids, _ = self._run(client, [_rec("e3", group=7, total=2)], {7: api.WaipuApiError("boom")})
+        assert ids == ["e3"]
+
+    def test_episodes_inherit_the_series_id_of_their_group(self):
+        client = _client()
+        ids, _ = self._run(
+            client,
+            [_rec("e2", group=7, total=2, seriesId="S1")],
+            {7: [_rec("e2", group=7, seriesId="S1"), _rec("e1", group=7)]},
+        )
+        assert {r.series_id for r in client._episode_cache[7][2]} == {"S1"}

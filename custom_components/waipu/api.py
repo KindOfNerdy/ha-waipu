@@ -857,7 +857,7 @@ class WaipuClient:
         url = PROGRAM_DETAIL_URL.format(program_id=program_id)
         try:
             data = await self._request_json("GET", url, auth=False)
-        except WaipuApiError as err:
+        except (WaipuApiError, TimeoutError) as err:
             _LOGGER.debug("Program detail fetch failed for %s: %s", program_id, err)
             return None
         if not data:
@@ -924,15 +924,25 @@ class WaipuClient:
                 return await self._recording_list(recording_group=group)
 
         results = await asyncio.gather(*(fetch(g) for g in stale), return_exceptions=True)
+        series_of = {r.recording_group: r.series_id for r in overview if r.recording_group in groups}
         for group, result in zip(stale, results):
             if isinstance(result, BaseException):
                 if not isinstance(result, (WaipuError, TimeoutError)):
                     raise result
-                # Keep what we had; the newest episode comes from the overview.
                 _LOGGER.debug("Episodes of recording group %s unavailable: %s", group, result)
+                # Keep what we had (the newest episode comes from the overview),
+                # unless episodes were deleted since: then only the overview entry.
+                hit = self._episode_cache.get(group)
+                if hit and (hit[0][1] or 0) > (groups[group][1] or 0):
+                    del self._episode_cache[group]
             elif result:
+                # Every episode knows its group and series, so all lists group alike.
                 episodes = [
-                    r if r.recording_group is not None else replace(r, recording_group=group)
+                    replace(
+                        r,
+                        recording_group=group if r.recording_group is None else r.recording_group,
+                        series_id=r.series_id or series_of.get(group),
+                    )
                     for r in result
                 ]
                 self._episode_cache[group] = (groups[group], now, episodes)

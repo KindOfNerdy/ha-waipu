@@ -186,17 +186,22 @@ class WaipuCoordinator(DataUpdateCoordinator[WaipuData]):
                 wanted.add(cur.id)
             if nxt:
                 wanted.add(nxt.id)
+        on_air = set(wanted)
         for r in recordings:
             if r.program_id:
                 wanted.add(r.program_id)
 
         # Old episodes often have no detail any more: ask again only hourly.
+        # What's on air now or next is asked for on every refresh.
         missing = [
             pid
             for pid in wanted
             if pid not in self._program_detail_cache
-            and now - self._program_detail_misses.get(pid, datetime.min.replace(tzinfo=timezone.utc))
-            > DETAIL_RETRY
+            and (
+                pid in on_air
+                or now - self._program_detail_misses.get(pid, datetime.min.replace(tzinfo=timezone.utc))
+                > DETAIL_RETRY
+            )
         ]
         if missing:
             fetched = await self.client.get_program_details(missing)
@@ -294,6 +299,11 @@ class WaipuCoordinator(DataUpdateCoordinator[WaipuData]):
 
     def program_detail(self, program_id: str) -> ProgramDetail | None:
         return self._program_detail_cache.get(program_id)
+
+    def recording_description(self, rec: Recording) -> str | None:
+        """The program text of a recording, once its detail is fetched."""
+        detail = self.program_detail(rec.program_id) if rec.program_id else None
+        return detail.description if detail else None
 
     def _check_configured_entities(self) -> None:
         """Raise a Repairs issue for any configured Apple TV/Android TV

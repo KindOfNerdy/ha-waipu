@@ -318,8 +318,9 @@ Medien-Browser oder `waipu.create_recording`. Bei Bedarf unter
 **waipu Aufnahmen** — nur mit DVR-Abo
 
 - **Kalender** mit jeder geplanten, laufenden und fertigen Aufnahme
-- zwei **Sensoren** — Anzahl neuer bzw. aller Aufnahmen, jeweils mit einer
-  `recordings`-Liste (inkl. `recording_id`, Sender, `position_percentage` und Bild)
+- zwei **Sensoren** — Anzahl neuer bzw. aller Aufnahmen (jede Folge einer Serie
+  einzeln), jeweils mit einer `recordings`-Liste (inkl. `recording_id`, Sender,
+  `position_percentage`, Bild, Staffel/Folge und Anfang der Beschreibung)
 - **Aufnahme-Speicher frei** — wie viele Stunden noch aufgenommen werden
   können, wie in der App; dazu belegte Stunden und Anzahl der Aufnahmen
 
@@ -437,7 +438,8 @@ Deine Cloud-Aufnahmen mit Bild und Fortschritt, in den Reitern *Neu*,
 *Verfügbar* und *Geplant*. Antippen spielt am Fernseher ab; Löschen bzw.
 Abbrechen fragt einmal nach, laufende Aufnahmen lassen sich stoppen. Unter
 *Verfügbar* steht eine Serie wie in der App als eine Zeile mit der Zahl der
-Folgen; Antippen klappt die Folgen auf.
+Folgen; Antippen klappt die Folgen auf, jede mit Folgentitel, Staffel/Folge und
+einer kurzen Beschreibung, soweit waipu sie liefert.
 
 ```yaml
 type: custom:waipu-recordings-card
