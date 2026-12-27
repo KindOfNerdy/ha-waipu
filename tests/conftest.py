@@ -1,5 +1,5 @@
-"""Shared fixtures for the pytest-homeassistant-custom-component-backed
-test tier (config_flow, coordinator, ...). The pure-logic tier
+"""Shared fixtures for the pytest-homeassistant-backed test tier
+(config_flow, coordinator, ...). The pure-logic tier
 (test_api_*.py, test_const.py, test_program_station.py) doesn't need any
 of this — see tests/helpers.py for how those load api.py/const.py
 standalone, without homeassistant installed at all.
@@ -11,7 +11,7 @@ import pytest
 try:
     import pytest_homeassistant_custom_component  # noqa: F401
 except ImportError:
-    # Official pytest-home-assistant (HA 2026.11+) registers itself as a
+    # Official pytest-homeassistant (HA 2026.11+) registers itself as a
     # pytest plugin — nothing to load here.
     pass
 else:

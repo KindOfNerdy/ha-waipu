@@ -60,9 +60,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-          # pytest-homeassistant-custom-component pulls in the full
-          # homeassistant package — cache it so this doesn't redownload
-          # on every run.
+          # pytest-homeassistant pulls in the full homeassistant package —
+          # cache it so this doesn't redownload on every run.
           cache: pip
           cache-dependency-path: requirements_test.txt
       - name: Install test dependencies

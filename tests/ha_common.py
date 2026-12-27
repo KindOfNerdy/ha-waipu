@@ -1,8 +1,7 @@
 """MockConfigEntry and time helpers from whichever Home Assistant test
-harness is installed: pytest-homeassistant-custom-component (community, up
-to HA 2026.10) or the official pytest-home-assistant shipped with HA
-2026.11+ — switching only needs a requirements_test.txt change, not a test
-rewrite."""
+harness is installed: the official pytest-homeassistant (HA 2026.11+, used
+by requirements_test.txt) or the older community package
+pytest-homeassistant-custom-component."""
 from __future__ import annotations
 
 try:

@@ -6,7 +6,7 @@ needs aiohttp, const.py only needs the stdlib — so their pure logic (parsing,
 slot math, Program/Station selection, ...) can be unit-tested without the
 full homeassistant package installed. Anything that actually touches HA
 (config_flow, coordinator, entity platforms) is out of scope for this
-loader; those need the real package/pytest-homeassistant-custom-component
+loader; those need the real package/pytest-homeassistant
 and are not covered by this test tier.
 """
 from __future__ import annotations
