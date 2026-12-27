@@ -298,6 +298,10 @@ async def async_open_section(
         coordinator.selected_station_id = None
         coordinator.async_update_listeners()
     await async_open_android_link(hass, android_tv_remote, link)
+    if section != SOURCE_LIVE:
+        # The TV often keeps playing what it did (e.g. behind the guide) and
+        # reports the same title, which alone wouldn't be placed again.
+        coordinator.tv_playback = None
 
 
 async def async_open_android_link(

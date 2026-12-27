@@ -203,6 +203,30 @@ async def test_back_to_a_simulcast_goes_to_the_channel_watched_before(
     assert coordinator.selected_station_id == "ard"
 
 
+@pytest.mark.parametrize("source", ["EPG", "Recordings", "Media library"])
+async def test_same_program_after_opening_a_section_finds_its_channel_again(
+    hass, waipu_api, remote_calls, tv, source
+):
+    with patch.object(WaipuClient, "get_stations", AsyncMock(return_value=_simulcast_stations())):
+        _, coordinator = await _setup_with_tv(hass)
+        await tune_channel(hass, "ard")
+        _set_tv(hass, "Mittagsmagazin")
+        await hass.async_block_till_done()
+        assert coordinator.selected_station_id == "ard"
+
+        await hass.services.async_call(
+            "media_player", "select_source",
+            {"entity_id": _player(hass).entity_id, "source": source}, blocking=True,
+        )
+        assert coordinator.selected_station_id is None
+
+        # The TV goes on with the same program: no new title to react to.
+        async_fire_time_changed(hass, datetime.now(timezone.utc) + TV_POLL_INTERVAL)
+        await hass.async_block_till_done()
+    assert coordinator.selected_station_id == "ard"
+    assert _player(hass).attributes["station_id"] == "ard"
+
+
 async def test_simulcast_never_watched_shows_title_without_channel(
     hass, waipu_api, remote_calls, tv
 ):
