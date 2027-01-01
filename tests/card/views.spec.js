@@ -229,10 +229,13 @@ test.describe("waipu-guide-card", () => {
     await card.mount("waipu-guide-card", {}, hass());
     await card.get("[data-pid='a1']").click();
     await card.expectFits();
-    const view = await box(card, ".scroller");
-    const details = await box(card, ".detail");
-    expect(details.x).toBeGreaterThanOrEqual(view.x);
-    expect(details.x + details.width).toBeLessThanOrEqual(view.x + view.width);
+    // the details follow the new width one frame later
+    await expect(async () => {
+      const view = await box(card, ".scroller");
+      const details = await box(card, ".detail");
+      expect(details.x).toBeGreaterThanOrEqual(view.x);
+      expect(details.x + details.width).toBeLessThanOrEqual(view.x + view.width);
+    }).toPass({ timeout: 2000 });
   });
 
   test("only the chosen channels", async ({ card }) => {
