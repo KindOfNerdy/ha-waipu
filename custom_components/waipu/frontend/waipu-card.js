@@ -266,6 +266,7 @@ const HIDE_KEYS = ["picture", "progress", "controls", "record", "channels", "off
 const MODES = ["full", "compact", "row"];
 const SEEK_STEP = 30;
 const CONFIRM_MS = 4000;
+const WAIT_MS = 30000;
 
 // --- helpers ------------------------------------------------------------------
 function lang(hass) {
@@ -291,15 +292,27 @@ function clock(seconds) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
 
+// 12 or 24 hours as set in the profile, found out like Home Assistant does.
+const amPm = {};
+function timeOptions(hass) {
+  if (lang(hass) === "de") return { hour: "2-digit", minute: "2-digit" };
+  const { time_format: format = "language", language } = hass?.locale || {};
+  const ask = format === "language" ? language : undefined;
+  const twelve = ["language", "system"].includes(format)
+    ? (amPm[ask] ??= new Date(2023, 0, 1, 22).toLocaleTimeString(ask).includes("10"))
+    : format === "12";
+  return { hour: twelve ? "numeric" : "2-digit", minute: "2-digit", hourCycle: twelve ? "h12" : "h23" };
+}
+
 function timeOf(hass, iso) {
   if (!iso) return "";
-  return new Date(iso).toLocaleTimeString(lang(hass), { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString(lang(hass), timeOptions(hass));
 }
 
 function dayTimeOf(hass, iso) {
   if (!iso) return "";
   const d = new Date(iso);
-  const opts = { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" };
+  const opts = { weekday: "short", day: "2-digit", month: "2-digit", ...timeOptions(hass) };
   return d.toLocaleString(lang(hass), opts);
 }
 
@@ -383,6 +396,50 @@ function channelSelect(hass, player, stateObj) {
     </label>`;
 }
 
+// --- redrawing ----------------------------------------------------------------
+// card-mod puts its own element into the card
+const drop = (el) => el.localName !== "card-mod" && el.remove();
+const alike = (a, b) => a.nodeName === b.nodeName && a.getAttribute?.("key") === b.getAttribute?.("key");
+
+// Makes the content of `box` the same as that of `next` and keeps every element that stays.
+// A card built anew on every change flickers, loses taps and makes the page jump. An element
+// that may come or go tells with `key` which one it is.
+function morph(box, next) {
+  let old = box.firstChild;
+  for (const el of [...next.childNodes]) {
+    let hit = old;
+    // text only counts right here: the spaces behind a button must not skip that button
+    while (hit && !alike(hit, el)) hit = el.nodeType === Node.ELEMENT_NODE ? hit.nextSibling : null;
+    if (!hit) {
+      box.insertBefore(el, old);
+      continue;
+    }
+    while (old !== hit) {
+      const gone = old;
+      old = old.nextSibling;
+      drop(gone);
+    }
+    old = hit.nextSibling;
+    if (hit.nodeType !== Node.ELEMENT_NODE) {
+      if (hit.nodeValue !== el.nodeValue) hit.nodeValue = el.nodeValue;
+      continue;
+    }
+    // elements of Home Assistant may have added something of their own
+    const foreign = el.localName.includes("-");
+    if (!foreign) for (const { name } of [...hit.attributes]) if (!el.hasAttribute(name)) hit.removeAttribute(name);
+    for (const { name, value } of el.attributes) if (hit.getAttribute(name) !== value) hit.setAttribute(name, value);
+    if (!foreign || el.firstChild) morph(hit, el);
+    // what was ticked or picked does not follow the attributes
+    if (hit.localName === "input") hit.checked = el.hasAttribute("checked");
+    else if (hit.localName === "select" && hit.selectedIndex !== el.selectedIndex) hit.selectedIndex = el.selectedIndex;
+  }
+  while (old) {
+    const gone = old;
+    old = old.nextSibling;
+    drop(gone);
+  }
+}
+
 // What a tap does — the subset of HA's card actions these cards offer.
 function runAction(el, hass, action, defaultEntity) {
   const a = action || { action: "more-info" };
@@ -460,9 +517,10 @@ const PICK_CSS = `
 `;
 
 // --- base ---------------------------------------------------------------------
-// Shared behaviour of every card and the row: redraw only when something shown
-// changed (never while a drop-down is open), a channel drop-down that switches,
-// service calls with a waiting state per button, and a short error line.
+// Shared behaviour of every card and the row: redraw only what is different, and
+// only when something shown changed (never while a drop-down is open), a channel
+// drop-down that switches, service calls with a waiting state per button, and a
+// short error line.
 class WaipuBase extends HTMLElement {
   constructor() {
     super();
@@ -470,16 +528,35 @@ class WaipuBase extends HTMLElement {
     this._message = "";
     this._sig = null;
     this._busy = new Set();
+    this._last = {}; // the last call of each button
     this._confirm = null;
     this.shadowRoot.addEventListener("change", (e) => {
-      const sel = e.target.closest("select[data-act='channel']");
+      const sel = e.target.closest("select");
       if (!sel || !sel.value) return;
+      if (sel.dataset.act !== "channel") {
+        // Chosen, so the drop-down is closed although it keeps the focus.
+        this._chosen = sel;
+        this._render();
+        return;
+      }
       this._call("channel", "media_player", "play_media", {
         entity_id: sel.dataset.entity,
         media_content_type: "channel",
         media_content_id: sel.value,
       });
       sel.blur();
+    });
+    // What a button does: its data and whether it says "on" or "off".
+    const meaning = (el) => JSON.stringify([el.dataset, el.getAttribute("aria-label")]);
+    this.shadowRoot.addEventListener("pointerdown", (e) => {
+      this._chosen = null;
+      const el = e.target.closest("[data-act]");
+      this._pressed = el && { el, meaning: meaning(el) };
+    });
+    this.shadowRoot.addEventListener("keydown", (e) => {
+      this._chosen = null;
+      // A held key must not confirm its own question.
+      if (e.repeat && e.key === "Enter" && e.target.closest("button")) e.preventDefault();
     });
     this.shadowRoot.addEventListener("focusout", () => {
       if (!this._held) return;
@@ -490,6 +567,8 @@ class WaipuBase extends HTMLElement {
       const el = e.target.closest("[data-act]");
       if (!el || el.disabled || el.tagName === "SELECT") return;
       e.stopPropagation();
+      // Pause became play under the finger: neither is meant. Keyboard and screen reader have detail 0.
+      if (e.detail && this._pressed?.el === el && this._pressed.meaning !== meaning(el)) return;
       this._act(el.dataset.act, el.dataset);
     });
   }
@@ -507,10 +586,11 @@ class WaipuBase extends HTMLElement {
 
   _render(force = false) {
     if (!this._hass || !this._config) return;
-    const sig = JSON.stringify([this._signature(), this._message, [...this._busy], this._confirm, lang(this._hass)]);
+    const sig = JSON.stringify([this._signature(), this._message, [...this._busy], this._confirm, this._hass.language, this._hass.locale]);
     if (!force && sig === this._sig) return;
-    // Never redraw under an open drop-down or a field being typed in.
-    if (!force && ["SELECT", "INPUT"].includes(this.shadowRoot.activeElement?.tagName)) {
+    // Never redraw under an open drop-down.
+    const active = this.shadowRoot.activeElement;
+    if (!force && active?.tagName === "SELECT" && active !== this._chosen) {
       this._held = true;
       return;
     }
@@ -518,22 +598,48 @@ class WaipuBase extends HTMLElement {
     this._draw();
   }
 
-  // Run a service call; the button with data-key = `key` spins meanwhile.
+  // Style and container are made once; later draws only change what is different.
+  _paint(css, html) {
+    if (!this._box) {
+      this._style = document.createElement("style");
+      this._box = document.createElement("div");
+      this._box.style.display = "contents";
+      this.shadowRoot.append(this._style, this._box);
+    }
+    if (this._style.textContent !== css) this._style.textContent = css;
+    const next = document.createElement("template");
+    next.innerHTML = html;
+    morph(this._box, next.content);
+  }
+
+  // Run a service call; the button for `key` spins meanwhile, but not for ever.
+  // An answer that comes after the button was used again changes nothing any more.
+  // Tells whether it worked.
   async _call(key, domain, service, data) {
+    const call = (this._last[key] = {});
+    const free = () => {
+      if (this._last[key] !== call) return;
+      this._busy.delete(key);
+      this._render(true);
+    };
     this._busy.add(key);
     this._render(true);
+    const timer = setTimeout(free, WAIT_MS);
     try {
       await this._hass.callService(domain, service, data);
+      return true;
     } catch (err) {
+      if (this._last[key] !== call) return false;
       this._message = this._t("failed").replace("{error}", err?.message || err);
       clearTimeout(this._messageTimer);
       this._messageTimer = setTimeout(() => {
         this._message = "";
         this._render(true);
       }, 6000);
+      return false;
     } finally {
-      this._busy.delete(key);
-      this._render(true);
+      clearTimeout(timer);
+      free();
     }
   }
 
@@ -557,20 +663,25 @@ class WaipuBase extends HTMLElement {
     return this._busy.has(key) ? "busy" : "";
   }
 
+  // Play and pause are one button.
+  _slot(act) {
+    return act === "pause" ? "play" : act;
+  }
+
   _iconButton(act, icon, label, cls = "", data = "") {
     const key = act + data;
-    return `<button class="ctl ${cls} ${this._bz(key)}" data-act="${act}" ${data ? `data-id="${esc(data)}"` : ""}
+    return `<button key="${this._slot(act)}" class="ctl ${cls} ${this._bz(key)}" data-act="${act}" ${data ? `data-id="${esc(data)}"` : ""}
       title="${esc(label)}" aria-label="${esc(label)}" ${this._busy.has(key) ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon></button>`;
   }
 
   _chip(act, icon, label, cls = "", data = "") {
     const key = act + data;
-    return `<button class="chip ${cls} ${this._bz(key)}" data-act="${act}" ${data ? `data-id="${esc(data)}"` : ""}
+    return `<button key="${this._slot(act)}" class="chip ${cls} ${this._bz(key)}" data-act="${act}" ${data ? `data-id="${esc(data)}"` : ""}
       ${this._busy.has(key) ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon><span>${esc(label)}</span></button>`;
   }
 
   _messageHtml() {
-    return this._message ? `<div class="msg" role="alert">${esc(this._message)}</div>` : "";
+    return this._message ? `<div class="msg" key="msg" role="alert">${esc(this._message)}</div>` : "";
   }
 }
 
@@ -587,7 +698,7 @@ class WaipuCard extends WaipuBase {
     this.shadowRoot.addEventListener("keydown", (e) => {
       if (this._config?.mode === "row" && (e.key === "Enter" || e.key === " ") && e.target.classList?.contains("row")) {
         e.preventDefault();
-        runAction(this, this._hass, this._config.tap_action, this._ids().player);
+        if (!e.repeat) runAction(this, this._hass, this._config.tap_action, this._ids().player);
       }
     });
   }
@@ -703,6 +814,12 @@ class WaipuCard extends WaipuBase {
     return null;
   }
 
+  // Another program starts with a new bar instead of sliding there from the old one.
+  _barFill(a, progress) {
+    const program = [a.station_id, a.start_time, a.recording_id, a.media_title].join("/");
+    return `<div key="${esc(program)}" style="width:${progress.pct.toFixed(2)}%"></div>`;
+  }
+
   _updateProgress() {
     if (!this._hass || !this._config || this._hidden("progress")) return;
     const s = this._hass.states[this._ids().player];
@@ -752,7 +869,7 @@ class WaipuCard extends WaipuBase {
     const { player } = this._ids();
     const s = player ? this._hass.states[player] : null;
     if (!s) {
-      this.shadowRoot.innerHTML = `<style>${BASE_CSS}</style><ha-card><div class="empty">${esc(this._t("no_player"))}</div></ha-card>`;
+      this._paint(BASE_CSS, `<ha-card key="none"><div class="empty">${esc(this._t("no_player"))}</div></ha-card>`);
       return;
     }
     if (this._config.mode === "row") this._drawRow(s);
@@ -783,30 +900,29 @@ class WaipuCard extends WaipuBase {
     let status = off ? stateText : "";
     if (!off) {
       const marks = [];
-      if (kind === "live") marks.push(`<span class="live"><i class="dot"></i>${esc(this._t("live"))}</span>`);
-      else if (kind) marks.push(`<span class="kind">${esc(this._t(kind))}</span>`);
+      if (kind === "live") marks.push(`<span class="live" key="live"><i class="dot"></i>${esc(this._t("live"))}</span>`);
+      else if (kind) marks.push(`<span class="kind" key="kind">${esc(this._t(kind))}</span>`);
       else marks.push(esc(stateText));
-      if (progress) marks.push(`<span class="left">${esc(this._t("left").replace("{min}", progress.left))}</span>`);
-      if (kind === "live" && this._isRecording(s)) marks.push(`<span class="rec-mark"><ha-icon icon="mdi:record-circle"></ha-icon></span>`);
+      if (progress) marks.push(`<span class="left" key="left">${esc(this._t("left").replace("{min}", progress.left))}</span>`);
+      if (kind === "live" && this._isRecording(s)) marks.push(`<span class="rec-mark" key="rec"><ha-icon icon="mdi:record-circle"></ha-icon></span>`);
       status = marks.join(`<span class="sep"></span>`);
     }
     const icon = pic
       ? `<img src="${esc(pic)}" alt="">`
       : `<ha-icon icon="${off ? "mdi:television-off" : "mdi:television-classic"}"></ha-icon>`;
-    this.shadowRoot.innerHTML = `
-      <style>${BASE_CSS}${this._rowCss()}</style>
-      <ha-card>
+    this._paint(BASE_CSS + this._rowCss(), `
+      <ha-card key="row">
         <div class="row ${off ? "off" : ""}" role="button" tabindex="0">
           <div class="icon ${pic ? "pic" : ""}">${icon}</div>
           <div class="text">
             <div class="name">${esc(name)}</div>
             <div class="state">${status}</div>
-            ${progress ? `<div class="bar thin"><div style="width:${progress.pct.toFixed(2)}%"></div></div>` : ""}
+            ${progress ? `<div class="bar thin" key="bar">${this._barFill(a, progress)}</div>` : ""}
           </div>
           ${this._mainButton(s)}
         </div>
         ${this._messageHtml()}
-      </ha-card>`;
+      </ha-card>`);
   }
 
   _rowCss() {
@@ -850,10 +966,10 @@ class WaipuCard extends WaipuBase {
 
     // Status line: what kind of playback, how far behind live, recording mark.
     const status = [];
-    if (!off && kind === "live") status.push(`<span class="live"><i class="dot"></i>${esc(this._t("live"))}</span>`);
-    if (!off && kind && kind !== "live") status.push(`<span class="kind">${esc(this._t(kind))}</span>`);
-    if (!off && a.timeshift_minutes) status.push(`<span>${esc(this._t("behind").replace("{min}", a.timeshift_minutes))}</span>`);
-    if (recording) status.push(`<span class="rec-mark"><ha-icon icon="mdi:record-circle"></ha-icon>${esc(this._t("recording_now"))}</span>`);
+    if (!off && kind === "live") status.push(`<span class="live" key="live"><i class="dot"></i>${esc(this._t("live"))}</span>`);
+    if (!off && kind && kind !== "live") status.push(`<span class="kind" key="kind">${esc(this._t(kind))}</span>`);
+    if (!off && a.timeshift_minutes) status.push(`<span key="behind">${esc(this._t("behind").replace("{min}", a.timeshift_minutes))}</span>`);
+    if (recording) status.push(`<span class="rec-mark" key="rec"><ha-icon icon="mdi:record-circle"></ha-icon>${esc(this._t("recording_now"))}</span>`);
 
     const canPower = has(s, off ? F.TURN_ON : F.TURN_OFF);
     const power = canPower ? this._iconButton("power", "mdi:power", this._t(off ? "power_on" : "power_off"), `power ${off ? "" : "on"}`) : "";
@@ -864,8 +980,8 @@ class WaipuCard extends WaipuBase {
       const live = kind === "live";
       const from = live ? timeOf(this._hass, a.start_time) : progress.pos != null ? clock(progress.pos) : "";
       const to = live ? timeOf(this._hass, a.stop_time) : a.media_duration ? clock(a.media_duration) : "";
-      slot = `<div class="slot">
-          <div class="bar"><div style="width:${progress.pct.toFixed(2)}%"></div></div>
+      slot = `<div class="slot" key="slot">
+          <div class="bar">${this._barFill(a, progress)}</div>
           <div class="ends"><span class="from">${esc(from)}</span><span class="left">${esc(leftText)}</span><span>${esc(to)}</span></div>
         </div>`;
     }
@@ -890,23 +1006,22 @@ class WaipuCard extends WaipuBase {
         else if (a.recordable) side.push(this._chip("record", "mdi:record", this._t("record"), "rec"));
       }
       if (main.length || side.length) {
-        controls = `<div class="controls">${main.length ? `<div class="main">${main.join("")}</div>` : ""}
-          ${side.length ? `<div class="side">${side.join("")}</div>` : ""}</div>`;
+        controls = `<div class="controls" key="controls">${main.length ? `<div class="main" key="main">${main.join("")}</div>` : ""}
+          ${side.length ? `<div class="side" key="side">${side.join("")}</div>` : ""}</div>`;
       }
     }
 
     const picker = this._hidden("channels") ? "" : channelSelect(this._hass, player, s);
 
-    this.shadowRoot.innerHTML = `
-      <style>${BASE_CSS}${PICK_CSS}${this._cardCss()}</style>
-      <ha-card class="${off ? "off" : ""} ${showPic ? "has-pic" : "no-pic"} ${this._config.mode}">
-        ${off && this._hidden("off_hint") ? "" : `<div class="stage">
-          ${showPic ? `<div class="pic"><img src="${esc(a.entity_picture)}" alt=""></div>` : ""}
+    this._paint(BASE_CSS + PICK_CSS + this._cardCss(), `
+      <ha-card key="card" class="${off ? "off" : ""} ${showPic ? "has-pic" : "no-pic"} ${this._config.mode}">
+        ${off && this._hidden("off_hint") ? "" : `<div class="stage" key="stage">
+          ${showPic ? `<div class="pic" key="pic"><img src="${esc(a.entity_picture)}" alt=""></div>` : ""}
           <div class="caption">
-            ${status.length ? `<div class="status">${status.join("")}</div>` : ""}
+            ${status.length ? `<div class="status" key="status">${status.join("")}</div>` : ""}
             <div class="title">${esc(title)}</div>
-            ${channelName ? `<div class="channel">${esc(channelName)}</div>` : ""}
-            ${!off && a.episode_title ? `<div class="episode">${esc(a.episode_title)}</div>` : ""}
+            ${channelName ? `<div class="channel" key="channel">${esc(channelName)}</div>` : ""}
+            ${!off && a.episode_title ? `<div class="episode" key="episode">${esc(a.episode_title)}</div>` : ""}
           </div>
           ${power}
         </div>`}
@@ -914,9 +1029,9 @@ class WaipuCard extends WaipuBase {
           ${slot}
           ${controls}
           ${picker}
-          ${this._message ? `<div class="msg" role="alert">${esc(this._message)}</div>` : ""}
+          ${this._messageHtml()}
         </div>
-      </ha-card>`;
+      </ha-card>`);
   }
 
   _cardCss() {
@@ -1113,9 +1228,9 @@ class WaipuChannelsCard extends WaipuBase {
       recordingsOf(hass, ids.recordings).filter((r) => r.status === "RECORDING").map((r) => [r.station_id, r.recording_id])
     );
     const dvr = Boolean(ids.recordings);
-    const head = this._config.name === "" ? "" : `<div class="head">${esc(this._config.name || this._t("channels_title"))}</div>`;
+    const head = this._config.name === "" ? "" : `<div class="head" key="head">${esc(this._config.name || this._t("channels_title"))}</div>`;
     if (!rows.length) {
-      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${this._css()}</style><ha-card>${head}<div class="empty">${esc(this._t(player ? "no_channels" : "no_player"))}</div></ha-card>`;
+      this._paint(BASE_CSS + this._css(), `<ha-card>${head}<div class="empty" key="empty">${esc(this._t(player ? "no_channels" : "no_player"))}</div></ha-card>`);
       return;
     }
     const items = rows.map((c) => {
@@ -1128,13 +1243,13 @@ class WaipuChannelsCard extends WaipuBase {
       // A two-parter repeats its title: then the episode says more.
       const nextTitle = c.next && c.next.state === c.now.state && c.next.attributes.episode_title
         ? c.next.attributes.episode_title : c.next?.state;
-      const next = c.next ? `<div class="next"><span class="t">${esc(timeOf(hass, c.next.attributes.start_time))}</span>${esc(nextTitle)}</div>` : "";
+      const next = c.next ? `<div class="next" key="next"><span class="t">${esc(timeOf(hass, c.next.attributes.start_time))}</span>${esc(nextTitle)}</div>` : "";
       // Red in the row only while recording; recording itself is in the menu.
       const recBtn = rec
         ? this._iconButton("stop_record", "mdi:stop-circle-outline", this._t("stop_record"), "rec", c.id).replace("data-act", `data-rec="${esc(rec)}" data-act`)
         : "";
       const extra = open
-        ? `<div class="extra">
+        ? `<div class="extra" key="extra">
             ${now.description ? `<p>${esc(now.description)}</p>` : ""}
             <div class="chips">
               ${canRecord && !rec ? this._chip("record", "mdi:record", this._t("record_now"), "rec", c.id) : ""}
@@ -1150,13 +1265,13 @@ class WaipuChannelsCard extends WaipuBase {
           </div>`
         : "";
       return `
-        <div class="item ${tuned === c.id ? "tuned" : ""} ${open ? "open" : ""}">
+        <div key="${esc(c.id)}" class="item ${tuned === c.id ? "tuned" : ""} ${open ? "open" : ""}">
           <button class="main-tap ${this._bz("tune" + c.id)}" data-act="tune" data-id="${esc(c.id)}"
             aria-label="${esc(this._t("watch"))}: ${esc(c.name)}">
-            <div class="logo">${logo}${tuned === c.id ? "" : `<span class="go" title="${esc(this._t("switch_here"))}"><ha-icon icon="mdi:play"></ha-icon></span>`}</div>
+            <div class="logo">${logo}${tuned === c.id ? "" : `<span class="go" key="go" title="${esc(this._t("switch_here"))}"><ha-icon icon="mdi:play"></ha-icon></span>`}</div>
             <div class="info">
-              <div class="now">${rec ? `<span class="rec-mark"><ha-icon icon="mdi:record-circle"></ha-icon></span>` : ""}<span class="nt">${esc(c.now.state)}</span></div>
-              ${p ? `<div class="bar"><div style="width:${p.pct.toFixed(1)}%"></div></div>` : ""}
+              <div class="now">${rec ? `<span class="rec-mark" key="rec"><ha-icon icon="mdi:record-circle"></ha-icon></span>` : ""}<span class="nt">${esc(c.now.state)}</span></div>
+              ${p ? `<div class="bar" key="bar"><div key="${esc(now.program_id)}" style="width:${p.pct.toFixed(1)}%"></div></div>` : ""}
               <div class="meta">
                 <span>${esc(tuned === c.id ? this._t("tuned") : c.name)}</span>
                 ${p ? `<span>${esc(this._t("left").replace("{min}", p.left))}</span>` : ""}
@@ -1171,9 +1286,8 @@ class WaipuChannelsCard extends WaipuBase {
           ${extra}
         </div>`;
     });
-    this.shadowRoot.innerHTML = `
-      <style>${BASE_CSS}${this._css()}</style>
-      <ha-card>${head}<div class="list">${items.join("")}</div>${this._messageHtml()}</ha-card>`;
+    this._paint(BASE_CSS + this._css(), `
+      <ha-card>${head}<div class="list" key="list">${items.join("")}</div>${this._messageHtml()}</ha-card>`);
   }
 
   _css() {
@@ -1337,9 +1451,9 @@ class WaipuRecordingsCard extends WaipuBase {
   _draw() {
     const hass = this._hass;
     const ids = findEntities(hass, this._config);
-    const head = this._config.name === "" ? "" : `<div class="head">${esc(this._config.name || this._t("recordings_title"))}</div>`;
+    const head = this._config.name === "" ? "" : `<div class="head" key="head">${esc(this._config.name || this._t("recordings_title"))}</div>`;
     if (!ids.recordings) {
-      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${this._css()}</style><ha-card>${head}<div class="empty">${esc(this._t("no_dvr"))}</div></ha-card>`;
+      this._paint(BASE_CSS + this._css(), `<ha-card>${head}<div class="empty" key="empty">${esc(this._t("no_dvr"))}</div></ha-card>`);
       return;
     }
     const lists = this._lists();
@@ -1354,10 +1468,9 @@ class WaipuRecordingsCard extends WaipuBase {
     const items = rows.slice(0, this._config.max).map((r) =>
       Array.isArray(r) ? this._groupHtml(r, logos) : this._item(r, logos[r.station_id])
     );
-    const body = items.length ? `<div class="list">${items.join("")}</div>` : `<div class="empty">${esc(this._t(`empty_${tab}`))}</div>`;
-    this.shadowRoot.innerHTML = `
-      <style>${BASE_CSS}${this._css()}</style>
-      <ha-card>${head}<div class="tabs" role="tablist">${tabs}</div>${body}${this._messageHtml()}</ha-card>`;
+    const body = items.length ? `<div class="list" key="list">${items.join("")}</div>` : `<div class="empty" key="empty">${esc(this._t(`empty_${tab}`))}</div>`;
+    this._paint(BASE_CSS + this._css(), `
+      <ha-card>${head}<div class="tabs" key="tabs" role="tablist">${tabs}</div>${body}${this._messageHtml()}</ha-card>`);
   }
 
   // A series: newest episode's picture, title and date, the episode count, and its episodes when open.
@@ -1369,11 +1482,11 @@ class WaipuRecordingsCard extends WaipuBase {
     const fresh = episodes.filter((e) => e.is_new).length;
     const channel = logos[r.station_id];
     const thumb = r.image ? `<img src="${esc(r.image)}" alt="">` : `<ha-icon icon="mdi:movie-open-outline"></ha-icon>`;
-    const badges = [`<span class="badge">${esc(this._t("episodes").replace("{n}", episodes.length))}</span>`];
-    if (episodes.some((e) => e.status === "RECORDING")) badges.push(`<span class="badge rec"><i class="dot"></i>${esc(this._t("running"))}</span>`);
-    else if (fresh) badges.push(`<span class="badge new">${esc(this._t("new_count").replace("{n}", fresh))}</span>`);
+    const badges = [`<span class="badge" key="count">${esc(this._t("episodes").replace("{n}", episodes.length))}</span>`];
+    if (episodes.some((e) => e.status === "RECORDING")) badges.push(`<span class="badge rec" key="rec"><i class="dot"></i>${esc(this._t("running"))}</span>`);
+    else if (fresh) badges.push(`<span class="badge new" key="new">${esc(this._t("new_count").replace("{n}", fresh))}</span>`);
     return `
-      <div class="item group ${open ? "open" : ""}">
+      <div key="${esc(id)}" class="item group ${open ? "open" : ""}">
         <button class="main-tap" data-act="group" data-id="${esc(id)}" aria-expanded="${open}">
           <div class="thumb">${thumb}<span class="stack"><ha-icon icon="mdi:folder-play-outline"></ha-icon></span></div>
           <div class="info">
@@ -1384,7 +1497,7 @@ class WaipuRecordingsCard extends WaipuBase {
         <div class="acts"><button class="ctl chev" data-act="group" data-id="${esc(id)}" aria-expanded="${open}"
           aria-label="${esc(r.title)}"><ha-icon icon="${open ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon></button></div>
       </div>
-      ${open ? `<div class="episodes">${episodes.map((e) => this._item(e, logos[e.station_id], true)).join("")}</div>` : ""}`;
+      ${open ? `<div key="${esc(id)}/episodes" class="episodes">${episodes.map((e) => this._item(e, logos[e.station_id], true)).join("")}</div>` : ""}`;
   }
 
   // In an opened series the series title is already above: like the media browser,
@@ -1402,9 +1515,9 @@ class WaipuRecordingsCard extends WaipuBase {
     const watchable = r.status === "FINISHED" || r.status === "RECORDING";
     const pct = r.fully_watched ? 100 : r.position_percentage || 0;
     const badges = [];
-    if (r.status === "RECORDING") badges.push(`<span class="badge rec"><i class="dot"></i>${esc(this._t("running"))}</span>`);
-    else if (r.is_new) badges.push(`<span class="badge new">${esc(this._t("new_badge"))}</span>`);
-    else if (r.fully_watched) badges.push(`<span class="badge">${esc(this._t("watched"))}</span>`);
+    if (r.status === "RECORDING") badges.push(`<span class="badge rec" key="rec"><i class="dot"></i>${esc(this._t("running"))}</span>`);
+    else if (r.is_new) badges.push(`<span class="badge new" key="new">${esc(this._t("new_badge"))}</span>`);
+    else if (r.fully_watched) badges.push(`<span class="badge" key="watched">${esc(this._t("watched"))}</span>`);
     const thumb = r.image ? `<img src="${esc(r.image)}" alt="">` : `<ha-icon icon="mdi:movie-open-outline"></ha-icon>`;
     const confirmKey = "delete" + id;
     const armed = this._confirm === confirmKey;
@@ -1417,16 +1530,16 @@ class WaipuRecordingsCard extends WaipuBase {
             this._t(r.status === "SCHEDULED" ? "cancel_rec" : "delete"), "", id)
     );
     const main = `
-      <div class="thumb">${thumb}${watchable && pct ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ""}
+      <div class="thumb">${thumb}${watchable && pct ? `<div class="bar" key="bar"><div style="width:${pct}%"></div></div>` : ""}
         ${watchable ? `<span class="playmark"><ha-icon icon="mdi:play"></ha-icon></span>` : ""}</div>
       <div class="info">
         <div class="title">${esc(title)}</div>
-        ${subtitle ? `<div class="ep">${esc(subtitle)}</div>` : ""}
-        ${desc ? `<div class="desc">${esc(desc)}</div>` : ""}
-        <div class="meta">${badges.join("")}<span>${esc(dayTimeOf(hass, r.date))}</span>${se ? `<span>${esc(se)}</span>` : ""}${channel ? `<span>${esc(channel.name)}</span>` : ""}</div>
+        ${subtitle ? `<div class="ep" key="ep">${esc(subtitle)}</div>` : ""}
+        ${desc ? `<div class="desc" key="desc">${esc(desc)}</div>` : ""}
+        <div class="meta">${badges.join("")}<span>${esc(dayTimeOf(hass, r.date))}</span>${se ? `<span key="se">${esc(se)}</span>` : ""}${channel ? `<span>${esc(channel.name)}</span>` : ""}</div>
       </div>`;
     return `
-      <div class="item">
+      <div key="${esc(id)}" class="item">
         ${watchable
           ? `<button class="main-tap ${this._bz("play" + id)}" data-act="play" data-id="${esc(id)}" aria-label="${esc(this._t("play_tv"))}: ${esc(title)}">${main}</button>`
           : `<div class="main-tap static">${main}</div>`}
@@ -1605,7 +1718,7 @@ class WaipuGuideCard extends WaipuBase {
     if (act === "details") this._call(act, DOMAIN, "open_program_on_android_tv", { station_id: sid, program_id: pid });
     if (act === "record") this._call(act, DOMAIN, "create_recording", { station_id: sid, program_id: pid }).then(done);
     if (act === "record_series") this._call(act, DOMAIN, "create_serial_recording", { station_id: sid, program_id: pid }).then(done);
-    if (act === "cancel" && p?.recording_id && this._armed("cancel")) {
+    if (act === "cancel" && p?.recording_id && this._armed("cancel" + this._selected)) {
       this._call(act, DOMAIN, "delete_recording", { recording_id: p.recording_id }).then(done);
     }
     if (act === "remind") this._call(act, DOMAIN, "add_reminder", { station_id: sid, program_id: pid });
@@ -1636,10 +1749,10 @@ class WaipuGuideCard extends WaipuBase {
 
   _draw() {
     const hass = this._hass;
-    const head = this._config.name === "" ? "" : `<div class="head">${esc(this._config.name || this._t("guide_title"))}</div>`;
+    const head = this._config.name === "" ? "" : `<div class="head" key="head">${esc(this._config.name || this._t("guide_title"))}</div>`;
     if (!this._guide) {
       const text = this._error ? this._t("failed").replace("{error}", this._error) : this._t("loading");
-      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${this._css()}</style><ha-card>${head}<div class="empty">${esc(text)}</div></ha-card>`;
+      this._paint(BASE_CSS + this._css(), `<ha-card>${head}<div class="empty" key="empty">${esc(text)}</div></ha-card>`);
       return;
     }
     const g = this._guide;
@@ -1671,7 +1784,7 @@ class WaipuGuideCard extends WaipuBase {
         const now = new Date(p.start) <= new Date() && new Date() < new Date(p.stop);
         const past = new Date(p.stop) <= new Date();
         const key = `${s.id}/${p.id}`;
-        return `<button class="prog ${now ? "now" : ""} ${past ? "past" : ""} ${this._selected === key ? "sel" : ""}"
+        return `<button key="${esc(p.id)}" class="prog ${now ? "now" : ""} ${past ? "past" : ""} ${this._selected === key ? "sel" : ""}"
           style="left:${left}px;width:${w - 2}px" data-act="select" data-sid="${esc(s.id)}" data-pid="${esc(p.id)}"
           title="${esc(p.title)}">
           ${p.recording ? `<i class="recdot ${p.recording === "RECORDING" ? "on" : ""}"></i>` : ""}
@@ -1680,38 +1793,33 @@ class WaipuGuideCard extends WaipuBase {
       });
       const logo = s.logo ? `<img src="${esc(s.logo)}" alt="${esc(s.name)}">` : `<span>${esc(s.name)}</span>`;
       // The details open right under their channel and push the rest down.
-      const open = this._selected?.startsWith(`${s.id}/`) ? `<div class="dslot">${this._detail(g)}</div>` : "";
-      return `<div class="grow ${tuned === s.id ? "tuned" : ""}" data-sid="${esc(s.id)}"><div class="ch" title="${esc(s.name)}">${logo}</div>
+      const open = this._selected?.startsWith(`${s.id}/`) ? `<div key="${esc(s.id)}/details" class="dslot">${this._detail(g)}</div>` : "";
+      return `<div key="${esc(s.id)}" class="grow ${tuned === s.id ? "tuned" : ""}" data-sid="${esc(s.id)}"><div class="ch" title="${esc(s.name)}">${logo}</div>
         <div class="lane" style="width:${width}px">${blocks.join("")}</div></div>${open}`;
     });
 
-    // The scrolling frame stays; only what's inside is redrawn. So the guide
-    // keeps its place on every tap and update.
-    let sc = this.shadowRoot.querySelector(".scroller");
-    if (!sc || this._fresh) {
+    this._paint(BASE_CSS + this._css(), `
+      <ha-card>${head}
+        <div class="scroller" key="scroller">
+          <div class="grid" style="width:${width + 72}px">
+            <div class="timeline" key="timeline"><div class="corner"></div><div class="scale" style="width:${width}px">${marks.join("")}<i class="nowdot" style="left:${nowX}px"></i></div></div>
+            ${rows.join("")}
+            <div class="nowline" key="nowline" style="left:${72 + nowX}px" aria-label="${esc(this._t("now_line"))}"></div>
+          </div>
+        </div>
+        ${this._messageHtml()}
+      </ha-card>`);
+    const sc = this.shadowRoot.querySelector(".scroller");
+    if (sc !== this._scroller || this._fresh) {
+      this._scroller = sc;
       this._fresh = false;
-      this.shadowRoot.innerHTML = `
-        <style>${BASE_CSS}${this._css()}</style>
-        <ha-card><div class="headslot"></div>
-          <div class="scroller"><div class="grid"></div></div>
-          <div class="msgslot"></div>
-        </ha-card>`;
-      sc = this.shadowRoot.querySelector(".scroller");
       this._scrolled = false;
+      sc.scrollTop = 0;
       // The open details stay as wide as the visible part, not the timeline.
-      const view = sc.firstElementChild;
       this._resize?.disconnect();
-      this._resize = new ResizeObserver(() => view.style.setProperty("--view-w", `${sc.clientWidth}px`));
+      this._resize = new ResizeObserver(() => this._box.style.setProperty("--view-w", `${sc.clientWidth}px`));
       this._resize.observe(sc);
     }
-    const grid = sc.firstElementChild;
-    this.shadowRoot.querySelector(".headslot").innerHTML = head;
-    this.shadowRoot.querySelector(".msgslot").innerHTML = this._messageHtml();
-    grid.style.width = `${width + 72}px`;
-    grid.innerHTML = `
-      <div class="timeline"><div class="corner"></div><div class="scale" style="width:${width}px">${marks.join("")}<i class="nowdot" style="left:${nowX}px"></i></div></div>
-      ${rows.join("")}
-      <div class="nowline" style="left:${72 + nowX}px" aria-label="${esc(this._t("now_line"))}"></div>`;
     this._nowX = nowX;
     if (!this._placing) this._place();
     if (this._anchor) {
@@ -1746,7 +1854,7 @@ class WaipuGuideCard extends WaipuBase {
     if (player?.attributes?.target_android_tv) chips.push(this._chip("details", "mdi:information-outline", this._t("details_tv")));
     if (g.dvr && p.recordable && !past) {
       if (p.recording === "SCHEDULED") {
-        chips.push(this._confirm === "cancel"
+        chips.push(this._confirm === "cancel" + this._selected
           ? this._chip("cancel", "mdi:calendar-remove", this._t("confirm_cancel"), "confirm")
           : this._chip("cancel", "mdi:calendar-remove", this._t("cancel_rec"), "rec"));
       } else if (!p.recording) {
@@ -1772,7 +1880,7 @@ class WaipuGuideCard extends WaipuBase {
             <div class="dtitle">${esc(p.title)}</div>
             <div class="dmeta">${esc(st.name)}<span>${esc(timeOf(hass, p.start))}–${esc(timeOf(hass, p.stop))}</span>
               ${state ? `<span class="rec-mark">${esc(state)}</span>` : ""}</div>
-            ${p.episode_title ? `<div class="dep">${esc(p.episode_title)}</div>` : ""}
+            ${p.episode_title ? `<div class="dep" key="dep">${esc(p.episode_title)}</div>` : ""}
           </div>
           ${this._iconButton("close", "mdi:close", this._t("close"))}
         </div>
@@ -1916,7 +2024,7 @@ class WaipuRemindersCard extends WaipuBase {
     if (act === "day" && this._form) {
       const days = new Set(this._form.days);
       days.has(data.day) ? days.delete(data.day) : days.add(data.day);
-      this._form = { ...this._form, days: WEEKDAY_KEYS.filter((d) => days.has(d)) };
+      this._form.days = WEEKDAY_KEYS.filter((d) => days.has(d));
       this._render(true);
     }
     if (act === "form_cancel") {
@@ -1927,8 +2035,8 @@ class WaipuRemindersCard extends WaipuBase {
       const f = this._form;
       this._call(act, DOMAIN, "add_reminder", {
         station_id: f.station_id, time: f.time, days: f.days, once: f.once, switch: f.switch,
-      }).then(() => {
-        if (!this._message) this._form = null;
+      }).then((worked) => {
+        if (worked && this._form === f) this._form = null;
         this._render(true);
       });
     }
@@ -1964,9 +2072,9 @@ class WaipuRemindersCard extends WaipuBase {
   _draw() {
     const hass = this._hass;
     const ids = findEntities(hass, this._config);
-    const head = this._config.name === "" ? "" : `<div class="head">${esc(this._config.name || this._t("reminders_title"))}</div>`;
+    const head = this._config.name === "" ? "" : `<div class="head" key="head">${esc(this._config.name || this._t("reminders_title"))}</div>`;
     if (!ids.reminders) {
-      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${this._css()}</style><ha-card>${head}<div class="empty">${esc(this._t("no_player"))}</div></ha-card>`;
+      this._paint(BASE_CSS + this._css(), `<ha-card>${head}<div class="empty" key="empty">${esc(this._t("no_player"))}</div></ha-card>`);
       return;
     }
     const rem = remindersOf(hass, ids.reminders);
@@ -1978,20 +2086,19 @@ class WaipuRemindersCard extends WaipuBase {
       return ka === kb ? 0 : ka < kb ? -1 : 1;
     });
     const items = list.map((r) => this._item(r, next[r.id]));
-    const body = items.length ? `<div class="list">${items.join("")}</div>` : `<div class="empty">${esc(this._t("no_reminders"))}</div>`;
-    this.shadowRoot.innerHTML = `
-      <style>${BASE_CSS}${PICK_CSS}${this._css()}</style>
+    const body = items.length ? `<div class="list" key="list">${items.join("")}</div>` : `<div class="empty" key="empty">${esc(this._t("no_reminders"))}</div>`;
+    this._paint(BASE_CSS + PICK_CSS + this._css(), `
       <ha-card>${head}${body}
-        ${this._form ? this._formHtml() : `<div class="foot">${this._chip("new", "mdi:plus", this._t("add_schedule"))}</div>`}
+        ${this._form ? this._formHtml() : `<div class="foot" key="foot">${this._chip("new", "mdi:plus", this._t("add_schedule"))}</div>`}
         ${this._messageHtml()}
-      </ha-card>`;
+      </ha-card>`);
   }
 
   _item(r, occ) {
     const hass = this._hass;
     const on = r.enabled !== false;
     const id = r.id;
-    const time = occ ? timeOf(hass, occ.start) : r.time || (r.start ? timeOf(hass, r.start) : "");
+    const time = timeOf(hass, occ ? occ.start : r.time ? `2024-01-01T${r.time}` : r.start);
     // Big time on the left, when underneath; the sentence says what happens.
     const when = !on ? this._t("off_short") : occ ? this._when(occ.start) : "";
     const line = this._t(r.switch ? "switches_to" : "reminds_of").replace("{station}", r.station);
@@ -2003,10 +2110,10 @@ class WaipuRemindersCard extends WaipuBase {
       aria-label="${esc(this._t("reminder_on"))}" data-act="enabled" data-id="${esc(id)}" data-on="${on ? 1 : 0}"><span></span></button>`;
     const armed = this._confirm === "delete" + id;
     const extra = open
-      ? `<div class="extra">
-          <button class="chip ${r.switch ? "sel" : ""} ${this._bz("switch" + id)}" data-act="switch" data-id="${esc(id)}" data-on="${r.switch ? 1 : 0}"
+      ? `<div class="extra" key="extra">
+          <button key="switch" class="chip ${r.switch ? "sel" : ""} ${this._bz("switch" + id)}" data-act="switch" data-id="${esc(id)}" data-on="${r.switch ? 1 : 0}"
             role="switch" aria-checked="${!!r.switch}"><ha-icon icon="${r.switch ? "mdi:checkbox-marked-outline" : "mdi:checkbox-blank-outline"}"></ha-icon><span>${esc(this._t("switch_at_start"))}</span></button>
-          ${on && occ && r.kind !== "program" ? `<button class="chip ${this._bz("skip" + id)}" data-act="skip" data-id="${esc(id)}" data-on="${occ.skipped ? 1 : 0}">
+          ${on && occ && r.kind !== "program" ? `<button key="skip" class="chip ${this._bz("skip" + id)}" data-act="skip" data-id="${esc(id)}" data-on="${occ.skipped ? 1 : 0}">
             <ha-icon icon="${occ.skipped ? "mdi:undo" : "mdi:debug-step-over"}"></ha-icon><span>${esc(this._t(occ.skipped ? "unskip" : "skip_next"))}</span></button>` : ""}
           ${armed
             ? this._chip("delete", "mdi:delete", this._t("confirm_delete"), "confirm", id)
@@ -2014,12 +2121,12 @@ class WaipuRemindersCard extends WaipuBase {
         </div>`
       : "";
     return `
-      <div class="item ${on ? "" : "off"} ${open ? "open" : ""}">
+      <div key="${esc(id)}" class="item ${on ? "" : "off"} ${open ? "open" : ""}">
         <button class="main-tap" data-act="toggle_open" data-id="${esc(id)}" aria-expanded="${open}">
           <span class="clock"><span class="tm">${esc(time)}</span><span class="wd">${esc(when)}</span></span>
           <span class="info">
             <span class="line"><ha-icon icon="${r.switch ? "mdi:television-play" : "mdi:bell-outline"}"></ha-icon><span class="txt">${esc(line)}</span></span>
-            ${title ? `<span class="title">${esc(title)}</span>` : ""}
+            ${title ? `<span class="title" key="title">${esc(title)}</span>` : ""}
             <span class="meta">${meta.map((m) => `<span>${esc(m)}</span>`).join("")}</span>
           </span>
           <ha-icon class="chev" icon="${open ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon>
@@ -2042,7 +2149,7 @@ class WaipuRemindersCard extends WaipuBase {
     const two = (count, picked) => Array.from({ length: count }, (_, i) => String(i).padStart(2, "0"))
       .map((v) => `<option ${v === picked ? "selected" : ""}>${v}</option>`).join("");
     return `
-      <div class="form">
+      <div class="form" key="form">
         <div class="row2">
           <div class="field"><span>${esc(this._t("time"))}</span>
             <div class="pick nologo time">
@@ -2152,8 +2259,7 @@ class WaipuChannelRow extends WaipuBase {
     const name = this._config.name || uiText("channel", hass);
     const icon = this._config.icon || "mdi:television-classic";
     const picker = s ? channelSelect(hass, player, s) : `<span class="none">${esc(uiText("no_player", hass))}</span>`;
-    this.shadowRoot.innerHTML = `
-      <style>
+    this._paint(`
         :host { display: flex; align-items: center; gap: 16px; min-height: 40px; }
         .icon { width: 40px; display: flex; justify-content: center; color: var(--state-icon-color, var(--paper-item-icon-color)); }
         .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2161,11 +2267,10 @@ class WaipuChannelRow extends WaipuBase {
         .msg { color: var(--error-color); }
         ${PICK_CSS}
         .pick { flex: 0 1 62%; height: 40px; }
-        .pick select { line-height: 38px; }
-      </style>
+        .pick select { line-height: 38px; }`, `
       <div class="icon"><ha-icon icon="${esc(icon)}"></ha-icon></div>
       <div class="name">${esc(name)}${this._message ? `<div class="msg">${esc(this._message)}</div>` : ""}</div>
-      ${picker}`;
+      ${picker}`);
   }
 }
 

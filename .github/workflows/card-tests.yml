@@ -1,0 +1,12 @@
+name: Card tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    uses: KindOfNerdy/.github/.github/workflows/card-tests.yml@main
+    with:
+      card-file: custom_components/waipu/frontend/waipu-card.js
